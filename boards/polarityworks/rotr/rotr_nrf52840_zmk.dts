@@ -82,7 +82,6 @@ zephyr_udc0: &usbd {
 		reg = <0>;
 		spi-max-frequency = <DT_FREQ_M(8)>;
 		scroll-divisor = <1>;
-		reversal-threshold = <10>;
 	};
 };
 

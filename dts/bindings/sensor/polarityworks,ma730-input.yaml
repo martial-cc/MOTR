@@ -20,12 +20,6 @@ properties:
       Degrees of rotation per scroll tick. Must be >= 1. Leave at 1
       and tune sensitivity with zmk,input-processor-scaler instead.
 
-  reversal-threshold:
-    type: int
-    default: 10
-    description: |
-      Minimum raw-count delta to confirm a direction change.
-
   invert-scroll:
     type: boolean
     description: |

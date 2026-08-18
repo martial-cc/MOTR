@@ -24,14 +24,12 @@ LOG_MODULE_REGISTER(ma730_input, CONFIG_INPUT_LOG_LEVEL);
 struct ma730_config {
 	struct spi_dt_spec	 spi;
 	int			 scroll_divisor;
-	int			 reversal_threshold;
 	bool			 invert_scroll;
 };
 
 struct ma730_data {
 	const struct device	*dev;
-	uint16_t		 last_angle;
-	int			 accumulated_counts;
+	uint16_t		 reported;
 	int			 counts_per_tick;
 	struct k_timer		 timer;
 #if defined(CONFIG_MA730_INPUT_TRIGGER_GLOBAL_THREAD)
@@ -70,11 +68,11 @@ ma730_read_angle(const struct device *dev, uint16_t *out)
 
 /* Shortest signed delta across the 16-bit wrap boundary. */
 static int
-ma730_compute_delta(uint16_t last_angle, uint16_t raw)
+ma730_compute_delta(uint16_t reported, uint16_t raw)
 {
 	int	delta;
 
-	delta = (int)raw - (int)last_angle;
+	delta = (int)raw - (int)reported;
 	if (delta > MA730_COUNTS_PER_REV / 2) {
 		delta -= MA730_COUNTS_PER_REV;
 	}
@@ -85,6 +83,7 @@ ma730_compute_delta(uint16_t last_angle, uint16_t raw)
 	return delta;
 }
 
+/* data->reported advances only in whole ticks; noise cannot accumulate. */
 static void
 ma730_poll(const struct device *dev)
 {
@@ -101,37 +100,16 @@ ma730_poll(const struct device *dev)
 		return;
 	}
 
-	delta = ma730_compute_delta(data->last_angle, raw);
-	data->last_angle = raw;
+	delta = ma730_compute_delta(data->reported, raw);
 
-	if (delta == 0) {
-		return;
-	}
-
-	/*
-	 * Sub-threshold opposing deltas are discarded to suppress detent
-	 * noise. A confirmed reversal clears the accumulator.
-	 */
-	if ((delta > 0) != (data->accumulated_counts > 0) &&
-	    data->accumulated_counts != 0) {
-		if (delta > -cfg->reversal_threshold &&
-		    delta < cfg->reversal_threshold) {
-			return;
-		}
-		data->accumulated_counts = 0;
-	}
-
-	data->accumulated_counts += delta;
-
-	ticks = data->accumulated_counts / data->counts_per_tick;
+	ticks = delta / data->counts_per_tick;
 	if (ticks == 0) {
 		return;
 	}
 
-	LOG_DBG("delta=%d acc=%d ticks=%d",
-	    delta, data->accumulated_counts, ticks);
+	LOG_DBG("delta=%d ticks=%d", delta, ticks);
 
-	data->accumulated_counts -= ticks * data->counts_per_tick;
+	data->reported += (uint16_t)(ticks * data->counts_per_tick);
 
 	err = input_report_rel(dev, INPUT_REL_WHEEL,
 	    cfg->invert_scroll ? -ticks : ticks, true, K_NO_WAIT);
@@ -202,10 +180,6 @@ ma730_init(const struct device *dev)
 		LOG_ERR("scroll-divisor must be >= 1");
 		return -EINVAL;
 	}
-	if (cfg->reversal_threshold <= 0) {
-		LOG_ERR("reversal-threshold must be >= 1");
-		return -EINVAL;
-	}
 	if (!spi_is_ready_dt(&cfg->spi)) {
 		LOG_ERR("spi bus not ready");
 		return -ENODEV;
@@ -218,13 +192,6 @@ ma730_init(const struct device *dev)
 		return -EINVAL;
 	}
 
-	if (cfg->reversal_threshold < data->counts_per_tick / 10) {
-		LOG_WRN("reversal-threshold (%d) is less than one-tenth of "
-		    "counts_per_tick (%d); detent noise may cause spurious "
-		    "accumulator resets",
-		    cfg->reversal_threshold, data->counts_per_tick);
-	}
-
 	/* Avoid a spurious first event. */
 	err = ma730_read_angle(dev, &initial);
 	if (err != 0) {
@@ -232,7 +199,7 @@ ma730_init(const struct device *dev)
 		return err;
 	}
 
-	data->last_angle = initial;
+	data->reported = initial;
 
 #if defined(CONFIG_MA730_INPUT_TRIGGER_GLOBAL_THREAD)
 	k_work_init(&data->work, ma730_work_handler);
@@ -264,7 +231,6 @@ ma730_init(const struct device *dev)
 				        SPI_MODE_CPOL |			\
 				        SPI_MODE_CPHA, 0),		\
 		.scroll_divisor     = DT_INST_PROP(n, scroll_divisor),	\
-		.reversal_threshold = DT_INST_PROP(n, reversal_threshold),\
 		.invert_scroll      = DT_INST_PROP(n, invert_scroll),	\
 	};								\
 									\

@@ -32,13 +32,7 @@ struct ma730_data {
 	uint16_t		 reported;
 	int			 counts_per_tick;
 	struct k_timer		 timer;
-#if defined(CONFIG_MA730_INPUT_TRIGGER_GLOBAL_THREAD)
 	struct k_work		 work;
-#elif defined(CONFIG_MA730_INPUT_TRIGGER_OWN_THREAD)
-	K_THREAD_STACK_MEMBER(stack, CONFIG_MA730_INPUT_THREAD_STACK_SIZE);
-	struct k_thread		 thread;
-	struct k_sem		 sem;
-#endif
 };
 
 /*
@@ -118,8 +112,6 @@ ma730_poll(const struct device *dev)
 	}
 }
 
-#if defined(CONFIG_MA730_INPUT_TRIGGER_GLOBAL_THREAD)
-
 static void
 ma730_work_handler(struct k_work *work)
 {
@@ -137,34 +129,6 @@ ma730_timer_expiry(struct k_timer *timer)
 	data = CONTAINER_OF(timer, struct ma730_data, timer);
 	k_work_submit(&data->work);
 }
-
-#elif defined(CONFIG_MA730_INPUT_TRIGGER_OWN_THREAD)
-
-static void
-ma730_timer_expiry(struct k_timer *timer)
-{
-	struct ma730_data	*data;
-
-	data = CONTAINER_OF(timer, struct ma730_data, timer);
-	k_sem_give(&data->sem);
-}
-
-static void
-ma730_thread(void *p1, void *p2, void *p3)
-{
-	const struct device	*dev = p1;
-	struct ma730_data	*data = dev->data;
-
-	ARG_UNUSED(p2);
-	ARG_UNUSED(p3);
-
-	for (;;) {
-		k_sem_take(&data->sem, K_FOREVER);
-		ma730_poll(dev);
-	}
-}
-
-#endif
 
 static int
 ma730_init(const struct device *dev)
@@ -201,18 +165,7 @@ ma730_init(const struct device *dev)
 
 	data->reported = initial;
 
-#if defined(CONFIG_MA730_INPUT_TRIGGER_GLOBAL_THREAD)
 	k_work_init(&data->work, ma730_work_handler);
-#elif defined(CONFIG_MA730_INPUT_TRIGGER_OWN_THREAD)
-	k_sem_init(&data->sem, 0, UINT_MAX);
-
-	k_thread_create(&data->thread, data->stack,
-	    CONFIG_MA730_INPUT_THREAD_STACK_SIZE,
-	    ma730_thread, (void *)dev, NULL, NULL,
-	    K_PRIO_COOP(CONFIG_MA730_INPUT_THREAD_PRIORITY),
-	    0, K_NO_WAIT);
-	k_thread_name_set(&data->thread, "ma730_input");
-#endif
 
 	k_timer_init(&data->timer, ma730_timer_expiry, NULL);
 	k_timer_start(&data->timer,
